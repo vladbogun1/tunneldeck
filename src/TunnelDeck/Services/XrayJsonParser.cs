@@ -71,6 +71,14 @@ public static class XrayJsonParser
         return result;
     }
 
+    // Transports sing-box can actually connect with. Notably NOT "xhttp"/"splithttp"
+    // (an Xray-only transport used by newer "PRO" points) — sing-box has no plan to
+    // add it, so a server offering only xhttp can't be tunneled by our core.
+    private static readonly HashSet<string> SupportedTransports = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "tcp", "raw", "ws", "grpc", "http", "httpupgrade", "quic"
+    };
+
     private static void TryAddEntry(JsonElement entry, List<ServerConfig> result)
     {
         var remarks = GetString(entry, "remarks");
@@ -79,15 +87,21 @@ public static class XrayJsonParser
             outbounds.ValueKind != JsonValueKind.Array)
             return;
 
+        // An entry can carry several vless outbounds (e.g. "Автовыбор" lists a primary
+        // plus alternates). Pick the first one sing-box can actually connect with,
+        // skipping unsupported transports like xhttp. If every outbound is unsupported,
+        // skip the whole entry rather than add a server that would silently fail.
         foreach (var ob in outbounds.EnumerateArray())
         {
             if (!string.Equals(GetString(ob, "protocol"), "vless", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             var cfg = FromOutbound(ob, remarks);
-            if (cfg is not null && IsRealServer(cfg))
-                result.Add(cfg);
-            break; // one proxy outbound per config entry
+            if (cfg is null || !IsRealServer(cfg)) continue;
+            if (!SupportedTransports.Contains(cfg.Transport)) continue;
+
+            result.Add(cfg);
+            return;
         }
     }
 
